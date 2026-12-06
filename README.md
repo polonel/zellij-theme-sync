@@ -28,8 +28,17 @@ The graphical setup is defined in `installer/ZellijThemeSync.nsi`. Build it with
 .\scripts\build-installer.ps1
 ```
 
+The setup filename and Windows Apps version follow `Cargo.toml`. GitHub Actions builds the portable executable and setup on pushes and pull requests; both are downloadable from the run's **Artifacts** section. To publish a GitHub Release, update the Cargo package version, push the changes, then push a matching `v` tag (for example, `v0.1.0` for version `0.1.0`):
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tagged run checks that the tag matches `Cargo.toml`, builds and checks the application, and publishes a release with `ZellijThemeSyncSetup-<version>.exe` attached. Publishing uses the workflow's `GITHUB_TOKEN` with release permission; no personal token is needed.
+
 The setup has a **Start with Windows** checkbox and a finish-page launch option. It installs under `%ProgramFiles%\ZellijThemeSync`, registers an on-demand highest-privilege task for the administrator account that runs Setup, adds Start Menu and Windows Apps uninstall entries, and removes the task and program files on uninstall. Settings and logs under `%LOCALAPPDATA%\ZellijThemeSync` are retained. The program files must stay in a protected location because the scheduled task launches the executable elevated. One UAC approval is required at installation; later launches use the task without another prompt. The task has no login trigger. This setup targets an administrator's own interactive account; approving UAC with another account would install for that account.
-The NSIS compiler cannot start in this restricted development shell (Windows reports `Illegal System DLL Relocation`). It has compiled in a normal PowerShell session; rebuild after source changes and verify the resulting `dist\ZellijThemeSyncSetup-0.1.0.exe` before distributing it. Installer execution, task registration, startup, and uninstall still need a live check.
+The NSIS compiler cannot start in this restricted development shell (Windows reports `Illegal System DLL Relocation`). It has compiled in a normal PowerShell session; rebuild after source changes and verify the resulting `dist\ZellijThemeSyncSetup-<version>.exe` before distributing it. Installer execution, task registration, startup, and uninstall still need a live check.
 
 The PowerShell installer remains available for development and follows the same protected installation path:
 

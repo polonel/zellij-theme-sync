@@ -11,9 +11,12 @@ Unicode True
 !ifndef APP_EXE
   !define APP_EXE "target\release\zellij-theme-sync.exe"
 !endif
+!ifndef APP_VERSION
+  !define APP_VERSION "0.1.0"
+!endif
 
 Name "Zellij Theme Sync"
-OutFile "dist\ZellijThemeSyncSetup-0.1.0.exe"
+OutFile "dist\ZellijThemeSyncSetup-${APP_VERSION}.exe"
 InstallDir "$PROGRAMFILES64\ZellijThemeSync"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
@@ -69,7 +72,7 @@ Section "Application and elevated launcher" SEC_CORE
   CreateShortCut "$SMPROGRAMS\Zellij Theme Sync\Zellij Theme Sync.lnk" "$INSTDIR\zellij-theme-sync.exe"
   CreateShortCut "$SMPROGRAMS\Zellij Theme Sync\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "DisplayName" "Zellij Theme Sync"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "DisplayVersion" "0.1.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "Publisher" "Zellij Theme Sync"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZellijThemeSync" "DisplayIcon" "$INSTDIR\zellij-theme-sync.exe"
