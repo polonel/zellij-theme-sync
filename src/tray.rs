@@ -1,5 +1,5 @@
 #![allow(non_snake_case)]
-use crate::{flyout, windows};
+use crate::{flyout, session_status, windows};
 use std::{
     ffi::c_void,
     mem,
@@ -210,10 +210,16 @@ pub fn request_close() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
-fn icon(engine: &Engine) -> H {
-    let id = if engine.paused {
+fn icon_id(engine: &Engine, helper_ready: bool, helper_stale: bool) -> usize {
+    if engine.paused {
         4
-    } else if engine.last_error.is_some() || engine.sessions.values().any(|s| s.error.is_some()) {
+    } else if engine.last_error.is_some()
+        || helper_stale
+        || engine
+            .sessions
+            .values()
+            .any(|s| session_status::classify(s, engine.theme, helper_ready).needs_attention())
+    {
         5
     } else {
         match engine.theme {
@@ -221,7 +227,10 @@ fn icon(engine: &Engine) -> H {
             Some(Theme::Dark) => 3,
             None => 1,
         }
-    };
+    }
+}
+fn icon(engine: &Engine) -> H {
+    let id = icon_id(engine, windows::helper_ready(), windows::helper_stale());
     unsafe { LoadIconW(GetModuleHandleW(ptr::null()), ptr::without_provenance(id)) }
 }
 fn notify(hwnd: H, op: u32) {
@@ -315,14 +324,8 @@ fn menu(hwnd: H) {
         );
         let sub = unsafe { CreatePopupMenu() };
         for (name, state) in &e.sessions {
-            let status = if state.error.is_some() {
-                "Error"
-            } else if state.theme == e.theme && state.theme.is_some() {
-                "Accepted"
-            } else {
-                "Pending"
-            };
-            item(sub, 0, &format!("{name} - {status}"), MF_GRAYED)
+            let status = session_status::classify(state, e.theme, windows::helper_ready());
+            item(sub, 0, &format!("{name} - {}", status.label()), MF_GRAYED)
         }
         if e.sessions.is_empty() {
             item(sub, 0, "None", MF_GRAYED)
@@ -571,4 +574,26 @@ pub fn run(
     }
     WINDOW.store(0, Ordering::Relaxed);
     Ok(hwnd as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zellij_theme_sync::{config::Config, sync::SessionState};
+
+    #[test]
+    fn administrator_session_does_not_mark_the_tray_as_broken() {
+        let mut engine = Engine::new(Config::default());
+        engine.theme = Some(Theme::Dark);
+        engine.sessions.insert(
+            "admin-session".into(),
+            SessionState {
+                error: Some("Access is denied. (os error 5)".into()),
+                ..SessionState::default()
+            },
+        );
+        assert_eq!(icon_id(&engine, true, false), 3);
+        assert_eq!(icon_id(&engine, false, false), 5);
+        assert_eq!(icon_id(&engine, true, true), 5);
+    }
 }

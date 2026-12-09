@@ -1,6 +1,6 @@
 [package]
 name = "zellij-theme-sync"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Synchronize active Zellij sessions with Windows application appearance"
 license = "MIT"

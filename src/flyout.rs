@@ -1,5 +1,9 @@
 #![allow(non_snake_case)]
-use crate::{tray::Control, windows};
+use crate::{
+    session_status::{self, SessionStatus},
+    tray::Control,
+    windows,
+};
 use std::{
     ffi::c_void,
     mem,
@@ -216,10 +220,11 @@ fn font(size: i32, bold: bool) -> H {
 struct Snapshot {
     theme: Option<Theme>,
     paused: bool,
-    sessions: Vec<(String, String)>,
+    sessions: Vec<(String, SessionStatus)>,
     error: Option<String>,
     startup: bool,
     elevated: bool,
+    stale: bool,
 }
 static CACHED: OnceLock<Mutex<Option<Snapshot>>> = OnceLock::new();
 fn snapshot() -> Snapshot {
@@ -236,35 +241,30 @@ fn snapshot() -> Snapshot {
                 sessions: Vec::new(),
                 error: Some("Checking sessions...".into()),
                 startup: windows::startup_enabled().unwrap_or(false),
-                elevated: windows::is_elevated(),
+                elevated: windows::helper_ready(),
+                stale: windows::helper_stale(),
             });
     };
+    let helper_ready = windows::helper_ready();
     let mut sessions: Vec<_> = e
         .sessions
         .iter()
         .map(|(name, s)| {
-            let status = if let Some(error) = &s.error {
-                if error.contains("Access is denied") || error.contains("administrator console") {
-                    "Needs administrator"
-                } else {
-                    "Error"
-                }
-            } else if s.theme.is_some() && s.theme == e.theme {
-                "Accepted"
-            } else {
-                "Pending"
-            };
-            (name.clone(), status.to_owned())
+            (
+                name.clone(),
+                session_status::classify(s, e.theme, helper_ready),
+            )
         })
         .collect();
-    sessions.sort();
+    sessions.sort_by(|a, b| a.0.cmp(&b.0));
     let state = Snapshot {
         theme: e.theme,
         paused: e.paused,
         sessions,
         error: e.last_error.clone(),
         startup: windows::startup_enabled().unwrap_or(false),
-        elevated: windows::is_elevated(),
+        elevated: helper_ready,
+        stale: windows::helper_stale(),
     };
     *CACHED.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(state.clone());
     state
@@ -301,9 +301,10 @@ fn paint(hwnd: H) {
         muted,
     );
     let attention = s.error.is_some()
+        || s.stale
         || s.sessions
             .iter()
-            .any(|(_, status)| status == "Needs administrator" || status == "Error");
+            .any(|(_, status)| status.needs_attention());
     label(
         dc,
         strong,
@@ -370,10 +371,10 @@ fn paint(hwnd: H) {
             y,
             150,
             26,
-            status,
-            if status == "Accepted" {
+            status.label(),
+            if *status == SessionStatus::Accepted {
                 green
-            } else if status == "Needs administrator" || status == "Error" {
+            } else if status.needs_attention() {
                 gold
             } else {
                 muted
@@ -425,12 +426,14 @@ fn paint(hwnd: H) {
         461,
         390,
         30,
-        if s.elevated {
-            "✓  Running as administrator"
+        if s.stale {
+            "Zellij updated - rerun Setup"
+        } else if s.elevated {
+            "Administrator sync helper ready"
         } else {
-            "↑  Restart as administrator"
+            "Set up administrator sync"
         },
-        if s.elevated { green } else { gold },
+        if s.elevated && !s.stale { green } else { gold },
     );
     box_at(dc, 18, 496, WIDTH - 36, 1, border);
     label(dc, body, 22, 502, 380, 30, "↪  Exit", white);
@@ -467,19 +470,36 @@ fn action(hwnd: H, y: i32) {
             let _ = c.tx.send(Control::Force);
         }
         429..=460 => open(&c.dir.join("logs")),
-        461..=492 if !windows::is_elevated() => match windows::launch_elevated() {
-            Ok(()) => unsafe {
-                PostMessageW(c.parent as H, WM_CLOSE, 0, 0);
-            },
-            Err(e) => unsafe {
-                MessageBoxW(
-                    hwnd,
-                    windows::wide(&e.to_string()).as_ptr(),
-                    windows::wide("Elevation failed").as_ptr(),
-                    0x10,
-                );
-            },
-        },
+        461..=492 => {
+            if windows::helper_stale() {
+                unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        windows::wide("Your normal Zellij has changed since Setup installed the protected administrator copy. Rerun the current Setup installer and click Install to refresh it. This requires one Administrator approval for the update; theme changes and sign-in do not.").as_ptr(),
+                        windows::wide("Update administrator Zellij copy").as_ptr(),
+                        0x40,
+                    );
+                }
+                return;
+            }
+            let result = if windows::helper_ready() {
+                windows::start_elevated_task()
+            } else {
+                Err(std::io::Error::other(
+                    "Install or repair the administrator helper with a trusted Zellij copy.",
+                ))
+            };
+            if let Err(e) = result {
+                unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        windows::wide(&e.to_string()).as_ptr(),
+                        windows::wide("Administrator sync unavailable").as_ptr(),
+                        0x10,
+                    );
+                }
+            }
+        }
         501..=539 => unsafe {
             PostMessageW(c.parent as H, WM_CLOSE, 0, 0);
         },

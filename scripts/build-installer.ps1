@@ -22,7 +22,19 @@ try {
         Write-Warning 'Cargo did not report its generated icon; using the checked-in app icon.'
     }
     New-Item -ItemType Directory -Path dist -Force | Out-Null
-    & $Compiler '/WX' '/DAPP_EXE=target\installer-build\release\zellij-theme-sync.exe' "/DAPP_ICON=$iconPath" "/DAPP_VERSION=$appVersion" 'installer\ZellijThemeSync.nsi'
+    # nsExec has a 1024-character command buffer. Compress the fixed bootstrap
+    # before embedding it so the complete PowerShell invocation fits.
+    $bootstrapBytes = [Text.Encoding]::UTF8.GetBytes((Get-Content -LiteralPath 'scripts\bootstrap-admin-sync.ps1' -Raw))
+    $stream = New-Object IO.MemoryStream
+    $gzip = New-Object IO.Compression.GZipStream($stream, [IO.Compression.CompressionMode]::Compress)
+    try { $gzip.Write($bootstrapBytes, 0, $bootstrapBytes.Length) }
+    finally { $gzip.Dispose() }
+    $bootstrap = [Convert]::ToBase64String($stream.ToArray())
+    $stream.Dispose()
+    # Reserve room for the PowerShell path and the decompression expression.
+    if ($bootstrap.Length -gt 650) { throw 'Protected-root bootstrap exceeds the NSIS command length budget.' }
+    # Both binaries are built by Cargo; the scheduled task runs the GUI launcher.
+    & $Compiler '/WX' "/DBOOTSTRAP=$bootstrap" '/DAPP_EXE=target\installer-build\release\zellij-theme-sync.exe' '/DLAUNCHER_EXE=target\installer-build\release\admin-launch.exe' "/DAPP_ICON=$iconPath" "/DAPP_VERSION=$appVersion" 'installer\ZellijThemeSync.nsi'
     if ($LASTEXITCODE -ne 0) { throw "NSIS compile failed (exit $LASTEXITCODE)." }
     Get-Item "dist\ZellijThemeSyncSetup-$appVersion.exe"
 } finally {

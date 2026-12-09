@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1
+
+- Show Administrator sessions handled by the helper as neutral in the flyout, tray icon, and context menu.
+- Run the administrator session helper through a GUI launcher to stop PowerShell from flashing on each discovery cycle.
+- Offer to start the unelevated tray from the installer's finish page.
+- Keep the tray unelevated and replace the v0.1.0 elevated tray task with an on-demand administrator session helper.
+- Require an explicitly provisioned, ACL-protected Zellij copy for privileged session commands; reject user-writable or redirected paths.
+- Check the interactive desktop account during setup and limit task run access to that account.
+- Preserve Start with Windows on upgrades and remove both current and legacy tasks on uninstall.
+- Detect when the normal Zellij binary changes, warn in the tray, and let a reviewed Setup rerun refresh the protected copy.
+
 ## 0.1.0
 
 - Initial Windows application appearance synchronization for active Zellij sessions.

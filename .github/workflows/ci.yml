@@ -29,6 +29,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Check privileged executable trust rejection
+        shell: powershell
+        run: .\tests\privileged-trust.ps1
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:

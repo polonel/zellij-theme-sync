@@ -1,6 +1,13 @@
 #![allow(non_snake_case)]
 use std::time::Duration;
-use std::{ffi::c_void, io, os::windows::ffi::OsStrExt, path::Path, ptr};
+use std::{
+    ffi::c_void,
+    io::{self, Read},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use zellij_theme_sync::Theme;
 
 pub type Handle = *mut c_void;
@@ -73,17 +80,7 @@ unsafe extern "system" {
     fn WaitForMultipleObjects(count: u32, handles: *const Handle, all: i32, timeout: u32) -> u32;
     fn GetCurrentProcess() -> Handle;
     fn LocalFree(memory: Handle) -> Handle;
-}
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteW(
-        hwnd: Handle,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-    ) -> Handle;
+    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
 }
 pub fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
@@ -91,10 +88,10 @@ pub fn wide(s: &str) -> Vec<u16> {
         .chain(Some(0))
         .collect()
 }
-pub fn is_elevated() -> bool {
+pub fn is_elevated() -> io::Result<bool> {
     let mut token = ptr::null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } == 0 {
-        return false;
+        return Err(io::Error::last_os_error());
     }
     let token = OwnedHandle(token);
     let mut elevation = 0_u32;
@@ -108,30 +105,10 @@ pub fn is_elevated() -> bool {
             &mut returned,
         )
     };
-    ok != 0 && elevation != 0
-}
-pub fn launch_elevated() -> io::Result<()> {
-    if elevated_task_enabled() == Some(true) {
-        return start_elevated_task();
-    }
-    let path = std::env::current_exe()?;
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            wide("runas").as_ptr(),
-            wide(&path.to_string_lossy()).as_ptr(),
-            wide("--replace-elevated").as_ptr(),
-            ptr::null(),
-            1,
-        )
-    } as usize;
-    if result <= 32 {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("Elevation was canceled or failed (ShellExecute code {result})"),
-        ))
+    if ok == 0 {
+        Err(io::Error::last_os_error())
     } else {
-        Ok(())
+        Ok(elevation != 0)
     }
 }
 fn err(status: u32) -> io::Error {
@@ -158,11 +135,79 @@ fn open(sub: &str, access: u32) -> io::Result<Key> {
 const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const ENTRY: &str = "ZellijThemeSync";
-const TASK: &str = "\\ZellijThemeSyncElevated";
+const TASK: &str = "\\ZellijThemeSyncAdminSync";
+static HELPER_READY: AtomicBool = AtomicBool::new(false);
+static HELPER_STALE: AtomicBool = AtomicBool::new(false);
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetFolderPathW(
+        hwnd: Handle,
+        folder: i32,
+        token: Handle,
+        flags: u32,
+        path: *mut u16,
+    ) -> i32;
+}
+
+fn trusted_zellij_path() -> io::Result<PathBuf> {
+    let mut path = [0_u16; 260];
+    if unsafe { SHGetFolderPathW(ptr::null_mut(), 0x26, ptr::null_mut(), 0, path.as_mut_ptr()) }
+        != 0
+    {
+        return Err(io::Error::other("Could not find Program Files"));
+    }
+    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    Ok(PathBuf::from(String::from_utf16_lossy(&path[..end]))
+        .join("ZellijThemeSync")
+        .join("Trusted")
+        .join("zellij.exe"))
+}
+
+fn files_differ(first: &Path, second: &Path) -> io::Result<bool> {
+    let mut a = std::fs::File::open(first)?;
+    let mut b = std::fs::File::open(second)?;
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(true);
+    }
+    let mut left = [0_u8; 65536];
+    let mut right = [0_u8; 65536];
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(true);
+        }
+    }
+}
+
+pub fn protected_copy_differs(normal: &Path) -> io::Result<bool> {
+    files_differ(normal, &trusted_zellij_path()?)
+}
+
+pub fn set_helper_stale(stale: bool) {
+    HELPER_STALE.store(stale, Ordering::Relaxed);
+}
+
+pub fn helper_stale() -> bool {
+    HELPER_STALE.load(Ordering::Relaxed)
+}
+
+fn system32_executable(name: &str) -> io::Result<PathBuf> {
+    let mut buffer = [0u16; 32768];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..len])).join(name))
+}
 
 fn task_command(args: &[&str]) -> io::Result<std::process::Output> {
     zellij_theme_sync::zellij::run(
-        Path::new("schtasks.exe"),
+        &system32_executable("schtasks.exe")?,
         args.iter().copied(),
         Duration::from_secs(5),
     )
@@ -189,18 +234,19 @@ pub fn elevated_task_enabled() -> Option<bool> {
     } else {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    let path = std::env::current_exe().ok()?.to_string_lossy().into_owned();
-    if !text
-        .to_ascii_lowercase()
-        .contains(&path.to_ascii_lowercase())
-    {
+    let xml = text.to_ascii_lowercase();
+    if !xml.contains("admin-launch.exe") {
         return None;
     }
-    Some(
-        !text
-            .to_ascii_lowercase()
-            .contains("<enabled>false</enabled>"),
-    )
+    Some(!xml.contains("<enabled>false</enabled>"))
+}
+pub fn refresh_helper_status() -> bool {
+    let ready = elevated_task_enabled() == Some(true);
+    HELPER_READY.store(ready, Ordering::Relaxed);
+    ready
+}
+pub fn helper_ready() -> bool {
+    HELPER_READY.load(Ordering::Relaxed)
 }
 pub fn start_elevated_task() -> io::Result<()> {
     let out = task_command(&["/Run", "/TN", TASK])?;
@@ -498,5 +544,18 @@ mod tests {
         let exit = exit_event().unwrap();
         let sync = sync_event().unwrap();
         assert!(!exit.0.is_null() && !sync.0.is_null());
+    }
+    #[test]
+    fn detects_changed_protected_copy() {
+        let base = std::env::temp_dir().join(format!("zts-compare-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let a = base.join("normal.exe");
+        let b = base.join("trusted.exe");
+        std::fs::write(&a, b"one").unwrap();
+        std::fs::write(&b, b"one").unwrap();
+        assert!(!files_differ(&a, &b).unwrap());
+        std::fs::write(&b, b"two").unwrap();
+        assert!(files_differ(&a, &b).unwrap());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

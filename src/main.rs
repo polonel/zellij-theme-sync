@@ -1,13 +1,14 @@
 #![windows_subsystem = "windows"]
 mod flyout;
 mod logging;
+mod session_status;
 mod tray;
 mod windows;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zellij_theme_sync::{
     config::{self, Config},
@@ -43,7 +44,7 @@ fn output(text: &str) {
 }
 fn report(dir: &std::path::Path, engine: &Engine) -> String {
     let mut result = format!(
-        "Zellij Theme Sync {}\nWindows appearance: {:?}\nZellij: {}\nVersion: {}\nActive sessions: {}\nElevated: {}\nElevated launcher: {}\nStartup: {}\nAutomatic sync: {}\nConfiguration: {}\n",
+        "Zellij Theme Sync {}\nWindows appearance: {:?}\nZellij: {}\nVersion: {}\nNormal sessions: {}\nTray elevated: {}\nAdministrator helper: {}\nStartup: {}\nAutomatic sync: {}\nConfiguration: {}\n",
         env!("CARGO_PKG_VERSION"),
         engine.theme,
         engine
@@ -53,7 +54,7 @@ fn report(dir: &std::path::Path, engine: &Engine) -> String {
             .unwrap_or_else(|| "Unavailable".into()),
         engine.version.as_deref().unwrap_or("Unavailable"),
         engine.sessions.len(),
-        windows::is_elevated(),
+        windows::is_elevated().unwrap_or(true),
         windows::elevated_task_enabled() == Some(true),
         windows::startup_enabled().unwrap_or(false),
         !engine.paused,
@@ -85,6 +86,14 @@ fn log(dir: &std::path::Path, engine: &Engine, level: &str, message: &str) {
     )
 }
 fn main() {
+    // No tray or one-shot mode ever runs with an elevated token. The scheduled
+    // task starts only the fixed, protected administrator session helper.
+    if !matches!(windows::is_elevated(), Ok(false)) {
+        output(
+            "Launch Zellij Theme Sync normally. Administrator sessions use the installed helper.",
+        );
+        return;
+    }
     let dir = config::app_dir();
     let mut config = Config::load(&dir);
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -127,6 +136,9 @@ fn main() {
             e.paused = true
         }
         e.tick(e.theme, sync);
+        if sync && windows::elevated_task_enabled() == Some(true) {
+            let _ = windows::start_elevated_task();
+        }
         if !sync {
             e.paused = !e.config.automatic_sync
         }
@@ -139,41 +151,13 @@ fn main() {
     if args.iter().any(|s| s == "--no-tray") {
         config.show_tray_icon = false
     }
-    let replacing = args.iter().any(|s| s == "--replace-elevated");
-    if replacing && windows::is_elevated() {
-        // The elevated task may start before the old normal process closes its tray.
-        // Ask it to exit, then wait for its single-instance mutex to disappear.
-        let _ = windows::request_exit();
-    }
-    if !replacing
-        && !windows::is_elevated()
-        && windows::elevated_task_enabled() == Some(true)
-        && windows::start_elevated_task().is_ok()
-    {
-        return;
-    }
-    let mut instance = None;
-    for _ in 0..if replacing { 100 } else { 1 } {
-        match windows::single_instance() {
-            Ok(Some(h)) => {
-                instance = Some(h);
-                break;
-            }
-            Ok(None) => {
-                if !replacing {
-                    return;
-                }
-            }
-            Err(e) => {
-                output(&format!("Single instance check failed: {e}"));
-                return;
-            }
+    let _instance = match windows::single_instance() {
+        Ok(Some(h)) => h,
+        Ok(None) => return,
+        Err(e) => {
+            output(&format!("Single instance check failed: {e}"));
+            return;
         }
-        thread::sleep(Duration::from_millis(200));
-    }
-    let Some(_instance) = instance else {
-        output("Existing instance did not exit during elevation.");
-        return;
     };
     let exit_event = match windows::exit_event() {
         Ok(h) => h,
@@ -215,6 +199,7 @@ fn main() {
     let worker_dir = dir.clone();
     let worker = thread::spawn(move || {
         let interval = Duration::from_secs(worker_engine.lock().unwrap().config.discovery_seconds);
+        let mut last_copy_check = Instant::now() - Duration::from_secs(61);
         loop {
             let event = rx.recv_timeout(interval).unwrap_or(tray::Control::Tick);
             if matches!(event, tray::Control::Stop) {
@@ -238,6 +223,45 @@ fn main() {
                 force = !paused;
             }
             e.tick(theme, force);
+            let helper_ready = windows::refresh_helper_status();
+            if helper_ready && last_copy_check.elapsed() >= Duration::from_secs(60) {
+                if let Some(path) = &e.executable {
+                    match windows::protected_copy_differs(path) {
+                        Ok(stale) => {
+                            if stale && !windows::helper_stale() {
+                                log(
+                                    &worker_dir,
+                                    &e,
+                                    "WARN",
+                                    "The administrator Zellij copy differs from the current Zellij. Rerun Setup to refresh it.",
+                                );
+                            }
+                            windows::set_helper_stale(stale);
+                        }
+                        Err(err) => log(
+                            &worker_dir,
+                            &e,
+                            "WARN",
+                            &format!("Could not compare Zellij copies: {err}"),
+                        ),
+                    }
+                }
+                last_copy_check = Instant::now();
+            } else if !helper_ready {
+                windows::set_helper_stale(false);
+            }
+            if !e.paused
+                && theme.is_some()
+                && helper_ready
+                && let Err(err) = windows::start_elevated_task()
+            {
+                log(
+                    &worker_dir,
+                    &e,
+                    "WARN",
+                    &format!("Administrator session helper: {err}"),
+                );
+            }
             let theme_changed = old_theme != e.theme;
             if theme_changed {
                 log(
@@ -284,7 +308,7 @@ fn main() {
             "INFO",
             &format!(
                 "Zellij Theme Sync started (elevated: {})",
-                windows::is_elevated()
+                windows::is_elevated().unwrap_or(true)
             ),
         );
     }
