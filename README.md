@@ -30,14 +30,14 @@ The graphical setup is defined in `installer/ZellijThemeSync.nsi`. Build it with
 .\scripts\build-installer.ps1
 ```
 
-The setup filename and Windows Apps version follow `Cargo.toml`. GitHub Actions builds the portable executable and setup on pushes and pull requests; both are downloadable from the run's **Artifacts** section. Publish a release only after disposable-VM validation, using a tag matching the Cargo package version:
+The setup filename and Windows Apps version follow `Cargo.toml`. GitHub Actions checks formatting, lint, tests, the portable build, and the installer build on pushes to `main`, pull requests targeting `main`, and manual runs. These runs do not upload build artifacts. After validation, push a new `v*` tag that matches the Cargo package version to create a release:
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-The tagged run checks that the tag matches `Cargo.toml`, builds and checks the application, and publishes a release with `ZellijThemeSyncSetup-<version>.exe` attached. Publishing uses the workflow's `GITHUB_TOKEN` with release permission; no personal token is needed.
+The tagged run checks that the tag matches `Cargo.toml`, builds and checks the application, uploads the installer for the release job, and publishes a release with only `ZellijThemeSyncSetup-<version>.exe` attached. Publishing uses the workflow's `GITHUB_TOKEN` with release permission; no personal token is needed.
 
 Setup detects Zellij in common locations, shows the file it found, and copies it to `%ProgramFiles%\ZellijThemeSync\Trusted\zellij.exe` when you click **Install**. If Zellij is elsewhere, click **Browse**; `(Get-Command zellij).Source` in PowerShell shows its location. On upgrades, Setup detects and refreshes a common user-local installation; if it cannot find one, it keeps the protected copy unless you browse to a replacement. Setup locks the helper, its copy and parent directories against ordinary-user writes, and registers an on-demand highest-privilege task for the **same account as the interactive Windows desktop**. A Zellij copy in `%LOCALAPPDATA%` can be an installation source, but is never run elevated in place. On the finish page, **Start Zellij Theme Sync now** is selected by default; uncheck it to start the tray later from the Start Menu. The installer launches the tray through the normal desktop shell so it remains unelevated. Silent installs do not launch the tray. The helper runs only a fixed list-sessions command and light/dark actions with a protected working directory and system-only PATH. It reads the current Windows Apps theme when requested by the tray. Setup refuses UAC approval with alternate credentials instead of binding the task to another account. One UAC approval during setup is expected; normal launches and theme changes use the on-demand task without another prompt.
 
