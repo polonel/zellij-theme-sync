@@ -17,7 +17,7 @@ Unicode True
   !define LAUNCHER_EXE "target\release\admin-launch.exe"
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.1.1"
+  !define APP_VERSION "0.1.2"
 !endif
 !ifndef BOOTSTRAP
   !error "Build with scripts\build-installer.ps1 so the protected-root bootstrap is embedded."

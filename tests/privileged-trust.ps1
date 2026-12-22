@@ -4,6 +4,28 @@ $originalModulePath = $env:PSModulePath
 $originalDirectory = (Get-Location).Path
 try {
     . (Join-Path $PSScriptRoot '..\scripts\admin-sync.ps1') -LibraryOnly
+    $names = @(Get-ActiveSessionNames @'
+adamant-jellyfish [Created 1d ago] (EXITED - attach to resurrect)
+glowing-echidna [Created 1m ago]
+old [Created 2d ago] [EXITED]
+older [Created 3d ago] (exited)
+with spaces [Created 2s ago]
+name [EXITED] [Created 2s ago]
+'@)
+    if (($names -join '|') -cne 'glowing-echidna|with spaces|name [EXITED]') {
+        throw 'Active session filtering failed.'
+    }
+    if (@(Get-ActiveSessionNames 'old [Created 1d ago] (EXITED - attach to resurrect)').Count -ne 0 -or
+        @(Get-ActiveSessionNames 'No active zellij sessions found.').Count -ne 0) {
+        throw 'Expected no active sessions.'
+    }
+    try {
+        Get-ActiveSessionNames 'unexpected output'
+        throw 'Malformed session output was accepted.'
+    } catch {
+        if ($_.Exception.Message -ne 'Unexpected session list format.') { throw }
+    }
+    Write-Output 'Active and exited session filtering passed'
     $root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'ZellijThemeSync'
     Assert-ProtectedItem ([Environment]::GetFolderPath('ProgramFiles'))
     $rejected = 0

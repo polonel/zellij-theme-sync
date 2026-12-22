@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Exclude exited and resurrectable Zellij sessions from the active-session count and administrator theme sync, preventing stale session errors after a shutdown or crash.
+
 ## 0.1.1
 
 - Show Administrator sessions handled by the helper as neutral in the flyout, tray icon, and context menu.

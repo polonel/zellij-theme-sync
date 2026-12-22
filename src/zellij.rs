@@ -100,7 +100,7 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-pub fn parse_sessions(output: &str, short: bool) -> io::Result<Vec<String>> {
+pub fn parse_sessions(output: &str) -> io::Result<Vec<String>> {
     let clean = strip_ansi(output);
     let text = clean.trim();
     if text == "No active zellij sessions found." || text.is_empty() {
@@ -112,20 +112,25 @@ pub fn parse_sessions(output: &str, short: bool) -> io::Result<Vec<String>> {
         if line.is_empty() {
             continue;
         }
-        let name = if short {
-            line
-        } else {
-            if line.contains("[EXITED]") || line.contains("(exited)") {
-                continue;
-            }
-            let Some((name, _)) = line.split_once(" [Created ") else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Unexpected session list format",
-                ));
-            };
-            name
+        let Some((name, metadata)) = line.rsplit_once(" [Created ") else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected session list format",
+            ));
         };
+        let Some((_, status)) = metadata.split_once(']') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected session list format",
+            ));
+        };
+        let status = status.to_ascii_lowercase();
+        if status.contains("[exited]")
+            || status.contains("(exited)")
+            || status.contains("(exited -")
+        {
+            continue;
+        }
         if name.is_empty()
             || name.chars().any(char::is_control)
             || name.starts_with("error:")
@@ -144,30 +149,23 @@ pub fn parse_sessions(output: &str, short: bool) -> io::Result<Vec<String>> {
 }
 
 pub fn sessions(path: &std::path::Path, timeout: Duration) -> io::Result<Vec<String>> {
-    for (args, short) in [
-        (&["list-sessions", "--short", "--no-formatting"][..], true),
-        (&["list-sessions", "--no-formatting"][..], false),
-    ] {
-        let out = run(path, args.iter().copied(), timeout)?;
-        if out.status.success() {
-            return parse_sessions(&String::from_utf8_lossy(&out.stdout), short);
-        }
-        let err = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if stdout.trim() == "No active zellij sessions found."
-            || err.trim() == "No active zellij sessions found."
-        {
-            return Ok(Vec::new());
-        }
-        if short && err.contains("unexpected argument") {
-            continue;
-        }
-        return Err(io::Error::other(format!(
-            "list-sessions failed: {}",
-            err.trim()
-        )));
+    // Names-only output omits the exited/resurrectable status. Keep the
+    // metadata so saved sessions never count as running sessions.
+    let out = run(path, ["list-sessions", "--no-formatting"], timeout)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() {
+        return parse_sessions(&stdout);
     }
-    Err(io::Error::other("No supported list-sessions format"))
+    let err = String::from_utf8_lossy(&out.stderr);
+    if stdout.trim() == "No active zellij sessions found."
+        || err.trim() == "No active zellij sessions found."
+    {
+        return Ok(Vec::new());
+    }
+    Err(io::Error::other(format!(
+        "list-sessions failed: {}",
+        err.trim()
+    )))
 }
 
 #[cfg(test)]
@@ -176,23 +174,32 @@ mod tests {
     #[test]
     fn parsing() {
         assert_eq!(
-            parse_sessions("one name\ntwo\n", true).unwrap(),
+            parse_sessions("one name [Created 1h ago]\ntwo [Created 1s ago]\n").unwrap(),
             vec!["one name", "two"]
         );
-        assert!(parse_sessions("error: failed", true).is_err());
+        assert!(parse_sessions("error: failed").is_err());
         assert!(
-            parse_sessions("No active zellij sessions found.\n", true)
+            parse_sessions("No active zellij sessions found.\n")
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
             parse_sessions(
                 "\u{1b}[32mhi\u{1b}[0m [Created 2h ago]\nold [Created 1d ago] [EXITED]",
-                false
             )
             .unwrap(),
             vec!["hi"]
         );
+        assert_eq!(
+            parse_sessions("adamant-jellyfish [Created 1d ago] (EXITED - attach to resurrect)\nglowing-echidna [Created 2m ago]\nname [EXITED] [Created 2m ago]").unwrap(),
+            vec!["glowing-echidna", "name [EXITED]"]
+        );
+        assert!(
+            parse_sessions("old [Created 1d ago] (exited)")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_sessions("name [Created incomplete").is_err());
     }
     #[test]
     fn timeout() {
