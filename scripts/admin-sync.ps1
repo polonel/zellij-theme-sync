@@ -50,6 +50,20 @@ function Assert-TrustedZellijPath {
     return $expected
 }
 
+function Get-ActiveSessionNames([string]$Output) {
+    if ($Output.Trim() -eq 'No active zellij sessions found.') { return }
+    foreach ($line in $Output -split '\r?\n') {
+        $line = $line.Trim()
+        if (-not $line) { continue }
+        if ($line -notmatch '^(.+) \[Created [^\]]*\](.*)$') { throw 'Unexpected session list format.' }
+        $name = $Matches[1]
+        $status = $Matches[2]
+        if ($status -match '\[EXITED\]|\(exited\)|\(exited -') { continue }
+        if ($name.Length -gt 256 -or $name -match '[\x00-\x1f]') { throw 'Invalid session name.' }
+        $name
+    }
+}
+
 if ($LibraryOnly) { return }
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The helper requires its elevated scheduled task.' }
@@ -74,7 +88,7 @@ function Quote-ProcessArgument([string]$Text) {
     return $result + ('\' * ($slashes * 2)) + '"'
 }
 function Invoke-TrustedZellij([string]$Arguments) {
-    # Recheck before every command, including session enumeration and fallback.
+    # Recheck before every command, including session enumeration.
     $path = Assert-TrustedZellijPath -Path $trusted -InstallRoot $root
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $path
@@ -96,23 +110,13 @@ function Invoke-TrustedZellij([string]$Arguments) {
     } finally { $p.Dispose() }
 }
 
-$list = Invoke-TrustedZellij 'list-sessions --short --no-formatting'
-if ($list.Code -ne 0 -and $list.Err -match 'unexpected argument') {
-    $list = Invoke-TrustedZellij 'list-sessions --no-formatting'
-    $formatted = $true
-}
+# Preserve the status suffix so exited/resurrectable sessions are excluded.
+$list = Invoke-TrustedZellij 'list-sessions --no-formatting'
 if ($list.Code -ne 0 -and $list.Out.Trim() -ne 'No active zellij sessions found.' -and
     $list.Err.Trim() -ne 'No active zellij sessions found.') { throw "Session enumeration failed: $($list.Err)" }
-if ($list.Out.Trim() -eq 'No active zellij sessions found.') { return }
-foreach ($line in $list.Out -split '\r?\n') {
-    $name = $line.Trim()
-    if ($formatted) {
-        if ($name -match '\[EXITED\]|\(exited\)') { continue }
-        if ($name -notmatch '^(.*?) \[Created ') { throw 'Unexpected session list format.' }
-        $name = $Matches[1]
-    }
-    if (-not $name) { continue }
-    if ($name.Length -gt 256 -or $name -match '[\x00-\x1f]') { throw 'Invalid session name.' }
+if ($list.Out.Trim() -eq 'No active zellij sessions found.' -or
+    $list.Err.Trim() -eq 'No active zellij sessions found.') { return }
+foreach ($name in @(Get-ActiveSessionNames $list.Out)) {
     $result = Invoke-TrustedZellij ('--session ' + (Quote-ProcessArgument $name) + ' action ' + $action)
     if ($result.Code -ne 0) { [Console]::Error.WriteLine("Session $name failed: $($result.Err)") }
 }
